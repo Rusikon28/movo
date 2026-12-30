@@ -1,0 +1,50 @@
+name: Movo - multi-file import (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/movo-multi-import.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Checkout modified Movo source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: . -> target-portable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Fetch original TinyASR speech models
+        run: python -X utf8 tools/fetch_tinyasr_models.py
+      - name: Fetch original speaker models
+        run: python -X utf8 tools/fetch_diarize_models.py --emb 3dspeaker-campp-vox
+      - name: Compile and package Windows x64
+        run: python -X utf8 tools/make_portable.py
+      - name: Verify ZIP
+        shell: pwsh
+        run: |
+          $zips = @(Get-ChildItem dist -Filter 'movo-*.zip' -File)
+          if ($zips.Count -ne 1) { throw "Expected exactly one Movo portable ZIP" }
+          python -m zipfile -t $zips[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Movo-multi-import-Windows-x64
+          path: dist/movo-*.zip
+          if-no-files-found: error
+          compression-level: 0
