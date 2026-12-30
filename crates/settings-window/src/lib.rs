@@ -722,8 +722,12 @@ pub fn open(form: Form, hooks: Hooks, learn_now: bool) -> Result<(), String> {
         });
     });
     ui.on_record_import(|| {
-        let Some(file) = open_dialog(texts::tr("Імпортувати розмову"), texts::tr("Аудіо та відео"), IMPORT_TYPES) else { return };
-        with(|o| (o.hooks.record_import)(file));
+        let Some(files) = open_dialog_multiple(texts::tr("Імпортувати розмову"), texts::tr("Аудіо та відео"), IMPORT_TYPES) else { return };
+        with(|o| {
+            for file in files {
+                (o.hooks.record_import)(file);
+            }
+        });
     });
     ui.on_record_rename(|speaker, name| {
         with(|o| {
@@ -1422,6 +1426,44 @@ fn open_dialog(title: &str, kind: &str, types: &str) -> Option<std::path::PathBu
         let path = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         path.map(std::path::PathBuf::from)
+    }
+}
+
+/// Files chosen for import in one dialog. Each is sent to the existing record queue.
+fn open_dialog_multiple(title: &str, kind: &str, types: &str) -> Option<Vec<std::path::PathBuf>> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, IFileOpenDialog, SIGDN_FILESYSPATH};
+    use windows::core::{HSTRING, PCWSTR};
+    let owner = owner();
+    let names = [
+        (HSTRING::from(kind), HSTRING::from(types)),
+        (HSTRING::from(texts::tr("Усі файли")), HSTRING::from("*.*")),
+    ];
+    let filters: Vec<COMDLG_FILTERSPEC> =
+        names.iter().map(|(n, s)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(s.as_ptr()) }).collect();
+    // SAFETY: COM calls are made on the UI thread. The filter strings live
+    // until the dialog is dropped; each returned display name is freed once.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetFileTypes(&filters).ok()?;
+        d.SetFileTypeIndex(1).ok()?;
+        d.SetTitle(&HSTRING::from(title)).ok()?;
+        let opts = d.GetOptions().ok()?;
+        d.SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+        d.Show(owner).ok()?;
+        let items = d.GetResults().ok()?;
+        let count = items.GetCount().ok()?;
+        let mut paths = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let item = items.GetItemAt(index).ok()?;
+            let raw_path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = raw_path.to_string();
+            CoTaskMemFree(Some(raw_path.0 as *const _));
+            paths.push(std::path::PathBuf::from(path.ok()?));
+        }
+        Some(paths)
     }
 }
 
